@@ -1,0 +1,168 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "notice-agg 内部通知 API",
+    "description": "中间聚合层（notice-agg）仅对**其它后端 / 内网**暴露 JSON 接口，统一响应信封 `ApiResponse`：`data`、`errorCode`、`message`、`_req_id`（可选请求头 `X-Request-Id`）。成功时 `errorCode` 为 `0`。\n\n一期：**不**对手机 App 开放「发送」；手机与 **service_foundation** 之间的 **WebSocket**（`/ws/keepcon/`）不在本文档。**发送通知**由调用方经本站出站 HTTP 调用 keepcon `internal/messages`（见实现）。\n\n鉴权：内部路由需请求头 `X-Internal-Token`，与配置项 `NOTICE_INTERNAL_PARTICIPANT_TOKEN`（兼容 `MALL_INTERNAL_PARTICIPANT_TOKEN`）一致；未配置时返回 503。",
+    "version": "2.0.0"
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "例如 `{origin}/internal/notice/send`（通常仅内网或网关后）"
+    }
+  ],
+  "tags": [
+    { "name": "InternalNotice", "description": "内部通知投递与审计" }
+  ],
+  "paths": {
+    "/internal/notice/send": {
+      "post": {
+        "tags": ["InternalNotice"],
+        "summary": "发送一条到设备（经 keepcon）",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" },
+          { "$ref": "#/components/parameters/XInternalToken" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/NoticeSendBody" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已落库并成功调用 keepcon",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/ApiEnvelope" },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "notice_id": { "type": "integer" },
+                            "ext_id": { "type": "integer" },
+                            "dk": { "type": "string" },
+                            "status": { "type": "integer" },
+                            "keepcon_msg_id": { "type": "integer", "description": "0 表示尚无有效 id" },
+                            "keepcon_seq": { "type": "integer", "description": "0 表示尚无有效 seq" }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "403": { "description": "缺少或错误的 `X-Internal-Token`" },
+          "422": {
+            "description": "参数校验失败",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ApiEnvelope" }
+              }
+            }
+          },
+          "503": { "description": "未配置内部 token" },
+          "500": { "description": "keepcon  unreachable 或其它错误" }
+        }
+      }
+    },
+    "/internal/notice/records": {
+      "get": {
+        "tags": ["InternalNotice"],
+        "summary": "分页查询本站通知审计记录",
+        "parameters": [
+          { "$ref": "#/components/parameters/XRequestId" },
+          { "$ref": "#/components/parameters/XInternalToken" },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": { "type": "integer", "minimum": 1, "default": 1 }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    { "$ref": "#/components/schemas/ApiEnvelope" },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "data": {
+                          "type": "object",
+                          "properties": {
+                            "items": { "type": "array", "items": { "type": "object" } },
+                            "current_page": { "type": "integer" },
+                            "last_page": { "type": "integer" },
+                            "per_page": { "type": "integer" },
+                            "total": { "type": "integer" }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "XRequestId": {
+        "name": "X-Request-Id",
+        "in": "header",
+        "required": false,
+        "schema": { "type": "string" }
+      },
+      "XInternalToken": {
+        "name": "X-Internal-Token",
+        "in": "header",
+        "required": true,
+        "schema": { "type": "string" },
+        "description": "与 `NOTICE_INTERNAL_PARTICIPANT_TOKEN` 一致"
+      }
+    },
+    "schemas": {
+      "ApiEnvelope": {
+        "type": "object",
+        "properties": {
+          "data": {},
+          "errorCode": { "type": "integer" },
+          "message": { "type": "string" },
+          "_req_id": { "type": "string" }
+        }
+      },
+      "NoticeSendBody": {
+        "type": "object",
+        "required": ["ext_id", "dk"],
+        "properties": {
+          "ext_id": { "type": "integer", "minimum": 1, "description": "上游业务扩展/事件号" },
+          "dk": { "type": "string", "maxLength": 128, "description": "device key（原 device_key）" },
+          "subject": { "type": "string", "maxLength": 255 },
+          "content": { "type": "string" },
+          "payload": { "type": "object", "additionalProperties": true },
+          "idem_key": { "type": "integer", "format": "int64", "nullable": true, "description": "幂等键（bigint，可选）" }
+        },
+        "description": "至少需提供 `subject`、`content` 或非标空 `payload` 之一"
+      }
+    }
+  }
+}
